@@ -94,44 +94,56 @@ def extract(article, year, url):
     return results
 
 
-def main():
-    data_path = ROOT / "official.json"
-    obj = json.loads(data_path.read_text(encoding="utf-8"))
-    existing = obj.setdefault("overrides", {})
-    year = dt.date.today().year + 1
-    candidates = []
-    for list_url in LISTS:
-        try:
-            h = Html()
-            h.feed(fetch(list_url))
-            for text, href in h.links:
-                if str(year) in text and any(title in text for title in TITLES):
-                    u = urljoin(list_url, href)
-                    if urlparse(u).hostname == "www.xinjiang.gov.cn" and u not in candidates:
-                        candidates.append(u)
-        except Exception as exc:
-            print("Cannot inspect listing:", list_url, exc)
+def import_year(year, candidates, existing):
     if not candidates:
         print(f"No official annual notice found for {year}; preserving predictions")
-        return
+        return False
     if len(candidates) != 1:
         print("Ambiguous annual notices; require review:", candidates)
-        return
+        return False
     url = candidates[0]
     try:
         parsed = extract(fetch(url), year, url)
     except Exception as exc:
         print("Cannot confidently extract annual notice:", exc)
-        return
+        return False
     if str(year) in existing and existing[str(year)] != parsed:
         print(f"Existing official override differs for {year}; manual review required")
-        return
+        return False
     if str(year) not in existing:
         existing[str(year)] = parsed
-        data_path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print("Added official holidays", year, url)
-    else:
-        print("Official holidays already current", year)
+        return True
+    print("Official holidays already current", year)
+    return False
+
+
+def main():
+    data_path = ROOT / "official.json"
+    obj = json.loads(data_path.read_text(encoding="utf-8"))
+    existing = obj.setdefault("overrides", {})
+    china = dt.timezone(dt.timedelta(hours=8))
+    current_year = dt.datetime.now(china).year
+    candidates = {year: [] for year in (current_year, current_year + 1)}
+    for list_url in LISTS:
+        try:
+            h = Html()
+            h.feed(fetch(list_url))
+            for text, href in h.links:
+                title = re.sub(r"\s+", "", text)
+                if not any(known_title in title for known_title in TITLES):
+                    continue
+                url = urljoin(list_url, href)
+                if urlparse(url).scheme != "https" or urlparse(url).hostname != "www.xinjiang.gov.cn":
+                    continue
+                for year, matches in candidates.items():
+                    if re.search(rf"(?<!\d){year}年", title) and url not in matches:
+                        matches.append(url)
+        except Exception as exc:
+            print("Cannot inspect listing:", list_url, exc)
+    changed = [import_year(year, matches, existing) for year, matches in candidates.items()]
+    if any(changed):
+        data_path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
